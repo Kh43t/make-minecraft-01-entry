@@ -1,90 +1,157 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens.
-//
-// ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
-// the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+// Boot and the one loop. ?seed=N fixes the isles; ?shot=start|play|build|end stages a scene,
+// paints it a few times and raises window.__shotReady for a screenshot. Otherwise the loop reads
+// input, advances the rules in fixed 1/60 s steps and draws whatever is there.
+import { STEP } from './config.js';
+import { MODE, createGame, startRun, togglePause, updateGame } from './game.js';
 import { createRenderer } from './render.js';
-import { stageShot } from './shots.js';
+import { aimPoint, createRig, directionOf, look } from './camera.js';
+import { createInput } from './input.js';
+import { createHud } from './hud.js';
+import { play } from './sound.js';
+import { stageShot, titleView } from './shots.js';
 
-const MAX_FRAME = 0.25;
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
+const shotName = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 1000000);
 
 const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
+const game = createGame(seed);
 const renderer = createRenderer(canvas);
+const hud = createHud(document);
+const rig = createRig();
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+// The title card watches the isles from far off; play pulls the camera in behind the drifter.
+const titleRig = createRig(0.72, 0.06);
+
+const CUES = {
+  mine: 'mine',
+  place: 'place',
+  flip: 'flip',
+  shard: 'shard',
+  hurt: 'hurt',
+  won: 'won',
+  lost: 'lost',
+  start: 'start',
+};
+
+function pumpEvents() {
+  renderer.handleEvents(game.events);
+  for (const event of game.events) {
+    const cue = CUES[event.type];
+    if (cue) play(cue);
   }
+  game.events.length = 0;
 }
 
-function runShot(name) {
-  const best = stageShot(name, game);
-  const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
+function beginRun() {
+  startRun(game);
+  Object.assign(rig, createRig());
+  play('start');
+}
+
+// ---------------------------------------------------------------- staged screenshot
+function runShot() {
+  stageShot(shotName, { game, rig });
+  hud.render(game);
+  pumpEvents();
+  // Let shard spin and the burst of a staged flip play out before the frame is kept.
+  for (let i = 0; i < 20; i += 1) renderer.simulate(1 / 60);
   let painted = 0;
   function paint() {
-    renderer.draw(game, mouse, best);
+    hud.render(game);
+    renderer.draw(game, rig, 1 / 60);
+    // A staged scene owns the camera, so the reticle sits where it is drawn: dead centre.
+    const canvasBox = canvas.getBoundingClientRect();
+    hud.placeCrosshair({ x: canvasBox.width / 2, y: canvasBox.height / 2, visible: game.mode === MODE.PLAY });
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
+    if (painted < 3) requestAnimationFrame(paint);
     else window.__shotReady = true;
   }
   requestAnimationFrame(paint);
 }
 
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
+// ---------------------------------------------------------------- live game
+function runLive() {
+  const input = createInput(canvas);
+  const titleCard = document.getElementById('title-screen');
+  const endCard = document.getElementById('end-screen');
+  titleCard.addEventListener('click', () => {
+    beginRun();
+    input.lock();
+  });
+  endCard.addEventListener('click', () => {
+    beginRun();
+    input.lock();
+  });
 
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
-      best = Math.floor(game.run.time);
-      try {
-        window.localStorage.setItem(BEST_KEY, String(best));
-      } catch {
-        // Storage can be off: the best time then lasts this visit only.
-      }
+  let last = performance.now();
+  let accumulator = 0;
+  let lastShards = game.shards;
+
+  function startOrRestart() {
+    if (game.mode === MODE.TITLE || game.mode === MODE.WON || game.mode === MODE.LOST) {
+      beginRun();
+      input.lock();
+      return true;
     }
+    return false;
   }
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
-    const actions = input.takeActions();
-    const { run } = game;
-    if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-    } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
-    while (accumulator >= STEP) {
-      const clicks = input.takeClicks();
-      const before = run.mode;
-      game.step(STEP, { move: input.move(), jump: input.jump(), slot: input.takeSlot(), dig: clicks.dig, place: clicks.place, mouse: input.mouse });
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
-      accumulator -= STEP;
+    const controls = input.read();
+
+    if (startOrRestart()) {
+      lastShards = game.shards;
+    } else if (game.mode === MODE.PAUSED) {
+      if (controls.pause || controls.confirm) togglePause(game);
+    } else if (game.mode === MODE.PLAY) {
+      if (controls.pause) togglePause(game);
+      if (controls.lookX !== 0 || controls.lookY !== 0) look(rig, controls.lookX, controls.lookY);
+      if (game.mode === MODE.PLAY) {
+        accumulator += dt;
+        let steps = 0;
+        while (accumulator >= STEP && steps < 8) {
+          updateGame(game, STEP, controls, directionOf(rig));
+          accumulator -= STEP;
+          steps += 1;
+          controls.jump = false;
+          controls.flip = false;
+          controls.mine = false;
+          controls.place = false;
+          controls.wheel = 0;
+          controls.slot = -1;
+        }
+        if (steps === 0) accumulator = Math.min(accumulator, STEP);
+      }
     }
-    renderer.draw(game, input.mouse, best);
+
+    pumpEvents();
+    hud.render(game);
+    if (game.shards > lastShards) {
+      const count = document.getElementById('shard-count');
+      count.classList.remove('bump');
+      void count.offsetWidth;
+      count.classList.add('bump');
+    }
+    lastShards = game.shards;
+
+    game.view = game.mode === MODE.TITLE ? titleView() : null;
+    renderer.draw(game, game.mode === MODE.TITLE ? titleRig : rig, dt);
+    if (game.mode === MODE.PLAY) hud.placeCrosshair(renderer.project(aimPoint(game.player, rig)));
+    else hud.placeCrosshair(null);
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
+    if (document.hidden && game.mode === MODE.PLAY) game.mode = MODE.PAUSED;
   });
+
+  hud.render(game);
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (shotName) runShot();
+else runLive();

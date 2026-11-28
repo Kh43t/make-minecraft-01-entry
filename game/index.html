@@ -3,14 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
-<style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
-</style>
+<title>Updrift Isles</title>
+<meta name="description" content="A gravity-flipped voxel sandbox: mine the isles below, flip your weight and build against the sky.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e1320'/%3E%3Crect x='3' y='8' width='4' height='4' fill='%2363bd72'/%3E%3Crect x='7' y='8' width='4' height='4' fill='%2363bd72'/%3E%3Crect x='7' y='4' width='4' height='4' fill='%23d6e0ee'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<canvas id="game" aria-label="Updrift Isles: a voxel world with a low island and an upside-down sky island, where you flip gravity to build above"></canvas>
+
+<div id="hurt-flash"></div>
+
+<div id="hud" class="hidden">
+  <div id="top-left">
+    <div class="panel shard-panel">
+      <span class="label">Aether shards</span>
+      <span class="big"><span id="shard-count">0</span><span class="slash">/</span><span id="shard-total">9</span></span>
+    </div>
+    <div id="lives" aria-label="lives left"></div>
+  </div>
+
+  <div id="top-right">
+    <div class="panel clock-panel">
+      <span class="label">Drift time</span>
+      <span id="clock" class="big">0:00</span>
+      <span class="sub">best <span id="best-time">—</span></span>
+    </div>
+  </div>
+
+  <div id="drift-wrap" class="panel">
+    <span id="flip-label">Drift</span>
+    <div id="flip-track"><div id="flip-fill"></div></div>
+  </div>
+
+  <div id="crosshair" aria-hidden="true"></div>
+  <div id="message"></div>
+  <div id="hotbar" aria-label="hotbar"></div>
+</div>
+
+<div id="title-screen" class="screen">
+  <div class="title-inner">
+    <p class="eyebrow">A voxel sandbox with one rule flipped</p>
+    <h1>Updrift<span>Isles</span></h1>
+    <p class="tagline">The isles below are yours to quarry. The isles above hang upside down, and only a body that falls <em>up</em> can build there.</p>
+    <div class="controls">
+      <div><b>W A S D</b><span>walk the isles</span></div>
+      <div><b>Space</b><span>jump</span></div>
+      <div><b>F</b><span>flip gravity</span></div>
+      <div><b>Mouse</b><span>look · drag to turn</span></div>
+      <div><b>Left click</b><span>mine a block</span></div>
+      <div><b>Right click</b><span>build a block</span></div>
+      <div><b>1 – 5 / wheel</b><span>choose a block</span></div>
+      <div><b>P</b><span>pause</span></div>
+    </div>
+    <p class="goal">Gather all <b>9 aether shards</b>. Three lives are all the void allows.</p>
+    <p class="cta">Click to start drifting</p>
+  </div>
+</div>
+
+<div id="pause-screen" class="screen hidden">
+  <div class="title-inner small">
+    <p class="eyebrow">The isles hold their breath</p>
+    <h2>Paused</h2>
+    <p class="tagline">P or Escape to keep drifting.</p>
+  </div>
+</div>
+
+<div id="end-screen" class="screen hidden">
+  <div class="title-inner small">
+    <p class="eyebrow">Run complete</p>
+    <h2 id="end-title">Isles Restored</h2>
+    <p class="tagline" id="end-body"></p>
+    <p class="end-time" id="end-time"></p>
+    <p class="cta" id="end-hint">Press R to drift again.</p>
+  </div>
+</div>
+
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,78 +1,150 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// The staged scenes behind ?shot=start|play|build|end&seed=N. Each one builds the real world and
+// the real state, then aims the camera at what that moment is about; the screenshot is a render of
+// the same code path a player sees, never a painted picture.
+import { MODE, say, startRun } from './game.js';
+import { CENTRE, PLAYER_HALF_HEIGHT, SKY_FLOOR } from './config.js';
+import { createRig } from './camera.js';
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+const HH = PLAYER_HALF_HEIGHT;
+
+function markShards(game, count) {
+  for (let i = 0; i < game.world.shards.length && i < count; i += 1) game.world.shards[i].taken = true;
+  game.shards = count;
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
-  }
+function dressInventory(game, dose) {
+  Object.assign(game.inventory, dose);
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
-  }
+function stampBridge(world, startX, y, z, length, type) {
+  for (let i = 0; i < length; i += 1) world.set(startX + i, y, z, type);
+  world.dirty = true;
 }
 
-/**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
- */
-export function stageShot(name, game) {
-  game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
+/** The title card's vista: the lower isle low in frame, the sky isles hanging above it. */
+export function titleView() {
+  return {
+    pos: { x: CENTRE + 0.5, y: 3.0, z: CENTRE + 27 },
+    target: { x: CENTRE - 1, y: 16, z: CENTRE - 12 },
+  };
 }
 
+/** Walk a sky isle's rim outward at one row and return the first air cell past its blocks. */
+function skyEdge(world, island, z) {
+  const row = Math.round(z);
+  for (let x = Math.round(island.cx) + 2; x < 44; x += 1) {
+    if (!world.has(x, island.base, row) && world.has(x - 1, island.base, row)) return { x, z: row };
+  }
+  return null;
+}
+
+export function stageShot(name, { game }) {
+  startRun(game);
+  game.mode = MODE.PLAY;
+  game.message = '';
+  game.messageTimer = 0;
+  game.events.length = 0;
+  game.view = null;
+  const world = game.world;
+
+  if (name === 'start' || name === undefined || name === '') {
+    game.mode = MODE.TITLE;
+    game.player.pos.y = world.spawn.y + HH;
+    game.view = titleView();
+    return;
+  }
+
+  if (name === 'play') {
+    const player = game.player;
+    // Off a sky isle's rim, a body that has just let its weight go and is rushing up at it.
+    const island = world.skyIsles[0] ?? { cx: CENTRE, cz: CENTRE, base: SKY_FLOOR, radius: 5 };
+    player.pos.x = island.cx;
+    player.pos.y = island.base - 4.0;
+    player.pos.z = island.cz + island.radius + 2.5;
+    player.vel.x = 0.6;
+    player.vel.y = -9.5;
+    player.vel.z = -0.4;
+    player.gravity = -1;
+    player.flipSpin = 1;
+    player.flipCharge = 0.44;
+    player.grounded = false;
+    player.facing = 0.35;
+    game.time = 74;
+    game.lives = 2;
+    markShards(game, 3);
+    dressInventory(game, { moss: 21, slate: 15, ember: 6, drift: 12, rime: 3 });
+    // A little building below, so the shot shows mining and placing really happened.
+    const groundY = world.surfaceTop(Math.round(player.pos.x) - 3, Math.round(player.pos.z) + 2);
+    if (groundY !== null) {
+      stampBridge(world, Math.round(player.pos.x) - 4, groundY + 1, Math.round(player.pos.z) + 2, 3, 'moss');
+      stampBridge(world, Math.round(player.pos.x) - 4, groundY + 2, Math.round(player.pos.z) + 2, 2, 'slate');
+      world.set(Math.round(player.pos.x) - 2, groundY + 3, Math.round(player.pos.z) + 2, 'ember');
+    }
+    world.dirty = true;
+    game.events.push({ type: 'flip', x: player.pos.x, y: player.pos.y, z: player.pos.z });
+    say(game, 'Weight let go — drifting up!', 3.2);
+    // The camera hangs below and behind the drifter, looking up the way they are falling.
+    game.view = {
+      pos: { x: player.pos.x + 3.0, y: player.pos.y - 2.4, z: player.pos.z + 4.6 },
+      target: { x: player.pos.x - 0.6, y: player.pos.y + 1.6, z: player.pos.z - 1.2 },
+    };
+    return;
+  }
+
+  if (name === 'build') {
+    const player = game.player;
+    // Stand on the underside of a sky isle's rim and lay a drift bridge out past its edge.
+    const island = world.skyIsles[3] ?? world.skyIsles[0];
+    let edge = island ? skyEdge(world, island, island.cz) : null;
+    if (!edge && island) edge = skyEdge(world, island, island.cz + 2);
+    const base = island ? island.base : SKY_FLOOR;
+    const edgeX = edge ? edge.x : 32;
+    const edgeZ = edge ? edge.z : 24;
+    const bridgeLength = 5;
+    stampBridge(world, edgeX, base, edgeZ, bridgeLength, 'drift');
+    world.set(edgeX + bridgeLength - 1, base, edgeZ, 'rime');
+    world.set(edgeX + 1, base - 1, edgeZ + 2, 'ember');
+    world.dirty = true;
+
+    player.pos.x = edgeX + bridgeLength - 0.5;
+    player.pos.y = base - HH - 0.02;
+    player.pos.z = edgeZ + 0.5;
+    player.vel.x = 0;
+    player.vel.y = 0;
+    player.vel.z = 0;
+    player.gravity = -1;
+    player.flipSpin = 1;
+    player.flipCharge = 1;
+    player.grounded = true;
+    player.facing = Math.PI / 2;
+    game.time = 128;
+    game.lives = 3;
+    markShards(game, 5);
+    dressInventory(game, { moss: 9, slate: 7, ember: 2, drift: 14, rime: 4 });
+    game.selected = 3;
+    say(game, 'Building against the sky.', 3.2);
+    game.view = {
+      pos: { x: player.pos.x + 2.2, y: player.pos.y - 3.0, z: player.pos.z + 6.2 },
+      target: { x: player.pos.x - 1.6, y: player.pos.y + 1.4, z: player.pos.z },
+    };
+    return;
+  }
+
+  if (name === 'end' || name === 'win') {
+    markShards(game, game.world.shards.length);
+    game.mode = MODE.WON;
+    game.time = 194;
+    game.lives = 2;
+    game.best = 194;
+    game.selected = 2;
+    game.view = {
+      pos: { x: CENTRE - 2, y: 20, z: CENTRE - 33 },
+      target: { x: CENTRE, y: 8, z: CENTRE + 2 },
+    };
+    return;
+  }
+
+  // Unknown scene names fall back to the title card.
+  game.mode = MODE.TITLE;
+  game.view = titleView();
+}
